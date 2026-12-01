@@ -6,7 +6,7 @@ import path from 'node:path';
 import {parseLsofPids, parsePsLine, parseWindowsProcess, samePath, which, listener, openUrl} from '../scripts/aos/platform.mjs';
 import {layout, desiredServices, mergePrior, bridgeIsOurs, hudIsOurs, speechIsOurs, loginItemBlocks, stop, PORTS} from '../scripts/aos/services.mjs';
 import {launchAgentPlist, scheduledTaskScript, autostartOwner, taskOwner, plistArguments, launchctlArguments, AGENT_LABEL, TASK_NAME} from '../scripts/aos/autostart.mjs';
-import {preflight} from '../scripts/aos/setup.mjs';
+import {preflight, startCommand} from '../scripts/aos/setup.mjs';
 import {scaffoldVault, pluginEnabled} from '../scripts/aos/vault.mjs';
 import {saveJevKey, hasJevKey, collectJevKey, JEV_DEFAULTS} from '../scripts/aos/jev-key.mjs';
 import {parsePythonVersion, pythonSupported, findPython, pythonCandidates, voicePythonMissing} from '../scripts/aos/speech.mjs';
@@ -98,6 +98,21 @@ test('the service list matches the PowerShell launcher, is accepted by the monit
   const merged = mergePrior(desiredServices(at, {node}), {runtimeDir: at.runtime, services: [...base, {id: 'other', port: 1}, {id: 'preview', port: 3218}]}, at.runtime);
   assert.deepEqual(merged.map(service => service.id), ['bridge', 'hugo', 'speech'], 'the development preview is not something this launcher starts, even from an older configuration');
   assert.throws(() => mergePrior([], {runtimeDir: path.resolve('/elsewhere/.runtime'), services: []}, at.runtime), /another installation/);
+});
+
+test('on Windows the voice service starts from pythonw.exe, so it never opens a console window (starter issue #17)', () => {
+  const at = layout(path.resolve('/x/aos/obsidian-v2'));
+  const speech = exists => desiredServices(at, {ownSpeech: true, exists}).find(service => service.id === 'speech').command;
+  if (process.platform === 'win32') {
+    // python.exe in a venv is a launcher; started with no console of its own, the real interpreter opened a visible one.
+    assert.equal(at.speechServerPython, path.join(at.venv, 'Scripts', 'pythonw.exe'));
+    assert.equal(at.speechPython, path.join(at.venv, 'Scripts', 'python.exe'), 'setup still installs packages with python.exe');
+    assert.equal(speech(file => file === at.speechServerPython), at.speechServerPython);
+    assert.equal(speech(() => false), at.speechPython, 'a venv without pythonw.exe keeps python.exe');
+  } else {
+    assert.equal(at.speechServerPython, at.speechPython);
+    assert.equal(speech(() => true), path.join(at.venv, 'bin', 'python'));
+  }
 });
 
 function stopWith(at, {state = {vault: path.join(at.root, 'vault')}, work = {tasks: []}, hudService = {kind: 'hugo-v2', pid: 2, root: at.hugo}, hudVault = path.join(at.root, 'vault'),
@@ -374,4 +389,61 @@ test('command-line parsing and the local-page guard', () => {
   assert.deepEqual(parseArgs([]), {command: 'help', flags: {}, words: []});
   assert.throws(() => openUrl('https://example.com/x', {run: () => ({status: 0})}), /Only local pages/);
   assert.equal(openUrl('http://127.0.0.1:5123/token', {run: (command, args) => ({status: command === 'open' && args[0].endsWith('/token') ? 0 : 1}), platform: 'darwin'}), true);
+});
+
+// Member report: a Mac login item marked "Background" ran every service about eight times slower.
+test('the Mac login item runs at normal priority, and only our own old one is rewritten', async () => {
+  const {plistNeedsSpeedFix, loginItemNeedsSpeedFix} = await import('../scripts/aos/autostart.mjs');
+  const {replaceSlowLoginItem} = await import('../scripts/aos/services.mjs');
+  const at = layout(path.resolve('/x/aos/obsidian-v2'));
+  const write = (supervisor = at.supervisor, config = at.config) => launchAgentPlist({node: '/opt/homebrew/bin/node', supervisor, config, cwd: at.root, pathEnv: '/usr/bin', log: '/tmp/x.log'});
+  const current = write(), old = current.replace('<string>Interactive</string>', '<string>Background</string>');
+  assert.match(current, /<key>ProcessType<\/key><string>Interactive<\/string>/);
+  assert.doesNotMatch(current, /Background/);
+  assert.notEqual(old, current);
+  assert.equal(plistNeedsSpeedFix(old, at), true);
+  assert.equal(plistNeedsSpeedFix(current, at), false);
+  assert.equal(plistNeedsSpeedFix(write('/other/aos/runner/service-supervisor.mjs').replace('Interactive', 'Background'), at), false, 'another installation\'s login item is never ours to fix');
+  assert.equal(plistNeedsSpeedFix('', at), false);
+  const disk = text => ({platform: 'darwin', home: '/Users/m', exists: () => text !== null, read: () => text});
+  assert.equal(loginItemNeedsSpeedFix(at, disk(old)), true);
+  assert.equal(loginItemNeedsSpeedFix(at, disk(current)), false);
+  assert.equal(loginItemNeedsSpeedFix(at, disk(null)), false);
+  assert.equal(loginItemNeedsSpeedFix(at, {...disk(old), read: () => { throw new Error('unreadable'); }}), false);
+  assert.equal(loginItemNeedsSpeedFix(at, {...disk(old), platform: 'win32'}), false);
+
+  // The swap, then the marker an old monitor may have written while being unloaded is cleared.
+  const calls = [];
+  assert.equal(replaceSlowLoginItem(at, {enable: () => calls.push('enable'), clearMarker: () => calls.push('clear'), log: line => calls.push(line)}), true);
+  assert.equal(calls[0], 'enable'); assert.match(calls[1], /normal speed/); assert.equal(calls[2], 'clear');
+  // launchctl refusing never blocks the start that follows, and the marker is still cleared.
+  const said = [];
+  assert.equal(replaceSlowLoginItem(at, {enable: () => { throw new Error('launchctl refused'); }, clearMarker: () => said.push('clear'), log: line => said.push(line)}), false);
+  assert.match(said[0], /could not update the Mac login item \(launchctl refused\)/); assert.equal(said[1], 'clear');
+  // The order inside start(): the old monitor leaves, the configuration is written, the marker is cleared, then the swap.
+  const source = fs.readFileSync(new URL('../scripts/aos/services.mjs', import.meta.url), 'utf8');
+  const order = ["const slowLoginItem = loginItemNeedsSpeedFix(at) && autostartOwner(at) === 'ours';", 'atomicWrite(at.config,', 'fs.rmSync(at.pause, {force: true});', 'if (slowLoginItem) replaceSlowLoginItem(', 'return launchMonitor(at, {log});'].map(piece => source.indexOf(piece));
+  assert.ok(order.every(at => at > 0), 'every step is present');
+  assert.deepEqual([...order].sort((a, b) => a - b), order, 'and they run in this order');
+});
+
+test('start waits until what the monitor runs is online, says so, and returns 1 when it is not up in time', async () => {
+  const lines = [], calls = [];
+  const monitor = async () => ({services: [{id: 'bridge'}, {id: 'hugo'}, {id: 'speech'}, {id: 'preview'}]});
+  const up = await startCommand({log: line => lines.push(line), startImpl: async options => { calls.push(options); }, monitor,
+    waitFor: async (ids, options) => { calls.push({ids, options}); return []; }});
+  assert.equal(up, 0);
+  assert.deepEqual(calls[0], {resetRecovery: false, log: calls[0].log});
+  assert.deepEqual(calls[1].ids, ['bridge', 'hugo', 'speech'], 'only the services the doctor checks are waited for');
+  assert.match(lines.join('\n'), /Waiting for bridge, hugo, speech to come up \(voice models can take a minute\)\nEverything is up\./);
+  // Not up in time: the command says what is still starting and what to do, and fails.
+  const late = []; const slow = await startCommand({log: line => late.push(line), startImpl: async () => {}, monitor, timeoutMs: 180000, waitFor: async () => ['bridge']});
+  assert.equal(slow, 1); assert.match(late.join('\n'), /Still starting after 3 minutes: bridge\. Run `node aos\.mjs status`/);
+  // --no-wait returns as soon as the monitor is up, as before.
+  let waited = false;
+  assert.equal(await startCommand({wait: false, log: () => {}, startImpl: async () => {}, monitor, waitFor: async () => { waited = true; return []; }}), 0);
+  assert.equal(waited, false);
+  // --reset-recovery still reaches start().
+  let reset; await startCommand({resetRecovery: true, log: () => {}, startImpl: async options => { reset = options.resetRecovery; }, monitor, waitFor: async () => []});
+  assert.equal(reset, true);
 });

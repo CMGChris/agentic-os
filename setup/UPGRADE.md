@@ -69,6 +69,8 @@ Use this capability list as a guide to discussion, not as an automatic compatibi
 | Hugo HUD | Browser dashboard and agent terminals | Compatible HUD, bridge and launcher/monitor configuration; selected Claude Code or Codex CLI. |
 | Local voice | Speech recognition and spoken replies on the computer | Compatible bridge and voice client, Python/model requirements, microphone permission, and either owned speech or an already compatible shared service. |
 | Optional Jev | Routing for spoken requests through OpenRouter | Compatible voice routing; member's OpenRouter account and credit; key entered locally. Voice can work without Jev. |
+| Optional Live voice | A two-way call that answers from their day and hands real work to their agents | Matching bridge, plugin and HUD from 0.4 on; microphone permission; the member's own OpenAI API account with credit (ChatGPT Pro and Business include monthly API credits once claimed; Plus does not); key entered locally. OpenAI bills the calls. Local voice keeps working without it. |
+| About me | A short profile in the vault's `AGENTS.md` that their agents read | Compatible bridge; the member approves the text. With Live voice on, it is sent to OpenAI at the start of each call. |
 | Personal dashboard buttons | Choose and order up to ten bundled or installed skills | Matching dashboard APIs, configuration schema and UI versions; each personal skill's actual provider and dependencies. Obsidian personal skills require Terminal; Hugo can run them without that plugin. |
 | Bundled workflows | Reports and drafts such as planning, research and content | Compatible runner/bridge and vault conventions, a signed-in coding provider, plus any connectors required by the specific workflow. |
 
@@ -88,7 +90,7 @@ Use the existing installation folder. The bridge, Obsidian plugin, HUD and launc
 
 After the member approves the plan and the specific service handoff, run `node aos.mjs update` from that existing folder. The command changes source and rebuilds, so it is not a discovery command. Its source guard refuses customized or unknown checkouts **before stopping services**. Respect a refusal: identify the custom changes and move to case C. Do not reset files, remove the guard, force a pull, or reclone over the existing folder to get past it.
 
-An older installation may still have an older update launcher without this guard. Inspect that non-secret update path before executing it; do not assume the new reference copy changed the installed command. Only use an older updater after the read-only comparison positively establishes stock source and its reviewed behavior is part of the approved plan. If that cannot be established, use case C instead.
+An older installation may still have an older update launcher without this guard. The 0.3.64 builds from before 22 September 2026 also run their *old* setup after pulling, so the new setup steps (provider choice, voice package updates, login-item repairs) do not happen. After such an update, run `node aos.mjs doctor`: when it reports `FAIL Setup finished for these files`, run `node aos.mjs stop` and then `node aos.mjs setup` once (it keeps the vault, notes and saved choices; stopping first lets it update the voice packages) and run the doctor again. Do not report the update as finished before that line passes. Inspect that non-secret update path before executing it; do not assume the new reference copy changed the installed command. Only use an older updater after the read-only comparison positively establishes stock source and its reviewed behavior is part of the approved plan. If that cannot be established, use case C instead.
 
 Do available offline checks before the handoff; follow section 6 for the live verification and rollback decision. A refusal caused by active work is a reason to let the member finish that work, not to terminate their agents.
 
@@ -121,7 +123,7 @@ Leave notes, custom skills, profile choices and dashboard order as they are unle
 
 A compatible shared speech service belongs to its owner. Do not stop, restart or reconfigure it to test the upgrade. Leave unrelated recovery tasks and login items alone. A selected plan can change this installation's own startup ownership only with specific permission and a rollback procedure.
 
-The member supplies a missing Jev key through `node aos.mjs jev-key` when needed. Do not transfer it by reading the old installation's secret files. Inspecting an existing setup does not establish account access; explain and verify required connectors with the member without reading credentials.
+The member supplies a missing Jev key through `node aos.mjs jev-key` when needed, and an OpenAI key for Live voice through `node aos.mjs openai-key`. Do not transfer either by reading the old installation's secret files. Inspecting an existing setup does not establish account access; explain and verify required connectors with the member without reading credentials.
 
 ## 6. Handoff, verification and rollback
 
@@ -135,4 +137,28 @@ Report PASS / FAIL / WAIT / SKIP exactly as observed, including error text and t
 
 On macOS, describe automated checks and actual hands-on checks separately. Mac remains beta; successful builds or CI do not prove this member's microphone permissions, Obsidian plugin or HUD interactions work. Never claim those manual checks were performed if they were not.
 
-Finish with what changed, what stayed customized, what was verified, anything still unavailable, which installation is active, where rollback lives, and the appropriate future update route. A discovery-only run ends with a recommendation; do not report it as an applied upgrade.
+## 7. Offer what is new, once
+
+An update brings the code. It does not set anything up, and a member who upgraded has never been asked about the features added since their version. After the checks in section 6 pass, find out what they have not used yet and offer each item once. A no is a complete answer; do not ask again in this session, and never turn a sharing setting on for them.
+
+Check first, without reading any secret file:
+
+- `node aos.mjs about show` shows whether they have an **About me**.
+- `node aos.mjs openai-key --check` prints `{"ready":true}` when a key and consent for Live voice are saved. Never open `openai.json`.
+- `node aos.mjs live-context show` lists what a Live call reads when it starts, including any notes of their own.
+- `node aos.mjs dashboard list` shows their saved buttons, and every button now carries a `description` and a `needs` list.
+- `node aos.mjs skills list --provider claude` (or `codex`) shows the skill pack, with an `installed` state and whether it was already `offered` for each skill.
+
+Show only what is new to them. A pack skill is new to them when its state is `missing` and `offered` is `false`; do not decide by version, because a member whose earlier update nobody walked through never saw skills from that version. After showing pack skills, record them with `node aos.mjs skills offered --skills "<every id you showed>"`, whatever they answered. Do not walk them through choices they already made.
+
+Then, in this order:
+
+1. **About me**, if it is empty: run the short intake in [the fresh-install playbook](PLAYBOOK.md#tell-your-assistant-about-you).
+2. **Dashboard buttons:** their saved selection survives an update, so do not re-run the menu. Point out **Customize dashboard** in either app, where each button now says what it does and needs. If they are still on the starter buttons, offer the menu in [Choose their dashboard buttons](PLAYBOOK.md#choose-their-dashboard-buttons).
+3. **The skill pack**, for the skills that are new to them: follow [Offer the skill pack](PLAYBOOK.md#offer-the-skill-pack). A skill shown as `update` is an older copy they have not changed; installing it again brings it up to date. One shown as `edited` is theirs and stays as it is.
+4. **Live voice**, if it is not set up: follow [Live voice (optional)](PLAYBOOK.md#live-voice-optional) exactly as written, with its cost sentence, the local key page and the three things to try on a first call.
+5. **What Live knows when a call starts**, if Live is already set up and `live-context show` lists none of their own notes: offer step 5 of [Live voice (optional)](PLAYBOOK.md#live-voice-optional), which lets them turn parts off and add their own notes and reports. New in 0.4.6.
+
+## 8. Final report
+
+Finish with what changed, what stayed customized, what was verified, anything still unavailable, which installation is active, where rollback lives, and the appropriate future update route. Name the new features they chose to set up and the ones they passed on, so they know what to ask for later. A discovery-only run ends with a recommendation; do not report it as an applied upgrade.

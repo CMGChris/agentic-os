@@ -1,6 +1,6 @@
 {
- "plugin": "0.3.64",
- "hud": "2.0.0-preview.28",
- "bridgeCommit": "70c3972",
- "hudCommit": "f1d08b9"
+ "plugin": "0.4.6",
+ "hud": "2.0.0-preview.36",
+ "bridgeCommit": "31e1af7",
+ "hudCommit": "e875d5d"
 }

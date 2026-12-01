@@ -11,17 +11,27 @@ import {tryJson, probeJson, fetchJson, request, run, sleep} from './platform.mjs
 import {layout, PORTS, configuredVaultPath, speechInstalled} from './services.mjs';
 import {pluginInstalled, pluginEnabled} from './vault.mjs';
 import {hasJevKey} from './jev-key.mjs';
+import {liveAuthorization, readLiveKey} from '../../runner/live/key.mjs';
+import {checkLiveKey, LIVE_MODEL} from '../../runner/live/transport.mjs';
 import {terminalSupport, VERIFIED_TERMINAL_VERSIONS, HUGO_URL} from '../../shared/terminal-support.mjs';
 import {recordedTerminalPython} from '../../runner/terminal-python-record.mjs';
 import {terminalPythonWorks} from './terminal-python.mjs';
+import {readStoredSelection} from './provider.mjs';
+import {setupStatus} from './setup-stamp.mjs';
+import {SPEECH_LANGUAGES, SPEECH_LANGUAGE_CODES, speechLanguage, speechCheck} from '../../shared/speech-language.mjs';
 
 const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return {}; } };
 const SUPERVISOR_LOG = 'obsidian-v2/.runtime/service-supervisor.jsonl';
 const SHOW_SOMEONE = `Show your coding agent this line together with the last 30 lines of ${SUPERVISOR_LOG}, or post both in the community.`;
+const SETUP_CHECK = 'Setup finished for these files';
 const VOICE_CHECKS = ['Voice service healthy', 'Text to speech', 'Speech to text hears it back'];
 const HOTKEY_CHECK = 'Global voice shortcut';
 const STILL_STARTING = new Set(['checking', 'starting', 'waiting_for_listener', 'backoff']);
-const TERMINAL_CHECK = 'Terminal plugin (conversations inside Obsidian)';
+const LIVE_CHECK = 'Live voice (OpenAI key)';
+const CONNECTOR_CHECK = 'Claude connectors in background work';
+const PROVIDER_CHECK = 'Buttons and voice can run';
+const PROVIDER_NAME = {claude: 'Claude Code', codex: 'Codex'};
+const TERMINAL_CHECK ='Terminal plugin (conversations inside Obsidian)';
 const TERMINAL_PYTHON_CHECK = 'Python helper for conversations inside Obsidian';
 
 // Only matters once the Terminal plugin is in use; the record exists only after setup verified it.
@@ -98,9 +108,9 @@ export function hotkeyProblem({hotkey, capture, platform}) {
 }
 
 // phase 'install' = before the user has opened Obsidian: the plugin switch is WAIT, not FAIL.
-// ports, runCommand, pause, now, voiceWaitMs and platform exist for the tests; members never pass them.
+// ports, runCommand, pause, now, voiceWaitMs, platform and checkLive exist for the tests; members never pass them.
 export async function doctor({root = projectRoot, ci = false, full = false, phase = 'ready', log = console.log,
-  ports = PORTS, runCommand = run, pause = sleep, now = Date.now, voiceWaitMs = 90000, platform = process.platform} = {}) {
+  ports = PORTS, runCommand = run, pause = sleep, now = Date.now, voiceWaitMs = 90000, platform = process.platform, checkLive = checkLiveKey} = {}) {
   const at = layout(root), setup = readJson(path.join(at.runtime, 'aos-setup.json')), results = [];
   const local = port => `http://127.0.0.1:${port}`;
   const memoryFile = path.join(at.runtime, 'aos-doctor-last.json'), before = readJson(memoryFile).failures || {}, failing = {};
@@ -134,6 +144,13 @@ export async function doctor({root = projectRoot, ci = false, full = false, phas
 
   const major = Number(process.versions.node.split('.')[0]);
   add(major >= 22 ? 'PASS' : 'FAIL', 'Node.js 22 or newer', process.versions.node, 'Install the current LTS from nodejs.org, open a new terminal, run setup again.');
+
+  // An older update command can replace the files and then run its old setup (see setup-stamp.mjs).
+  const finished = setupStatus(at);
+  if (finished === 'current') add('PASS', SETUP_CHECK);
+  else if (finished === 'unknown') add('SKIP', SETUP_CHECK, 'the setup code could not be read in this folder');
+  else add('FAIL', SETUP_CHECK, setup.vault ? 'the files were updated, but setup has not run to the end with them yet' : 'setup has not run here yet',
+    setup.vault ? 'Run `node aos.mjs stop`, then `node aos.mjs setup` once to finish the update (it keeps your vault, notes and choices), then run the doctor again.' : 'Run `node aos.mjs setup --vault "<absolute path>"`.');
 
   // Asked first, printed in their usual place: the plugin line below needs the bridge's answer.
   let supervisor = await tryJson(`${local(ports.supervisor)}/status`);
@@ -187,6 +204,37 @@ export async function doctor({root = projectRoot, ci = false, full = false, phas
   if (!ci && services && !installed.length) add('FAIL', 'At least one of Claude Code or Codex', 'neither found', 'Install Claude Code or Codex, sign in, then run `node aos.mjs setup` again so its location is saved.');
   else if (!ci && installed.length && !signedIn.length) add('FAIL', 'A provider that is signed in', `${installed.join(' and ')} installed, none answered`, 'Nothing can run without one. Open a terminal, run `claude` or `codex`, sign in, then run the doctor again.');
 
+  // The buttons and voice run on the ONE tool saved in the vault (system/v2/provider.json), not on
+  // whichever is signed in. A vault can keep a choice from another computer or an older release
+  // (early 0.3.64 seeded Codex into new vaults), and then every workflow ends "codex CLI not installed"
+  // while the lines above all pass.
+  const stored = vault && fs.existsSync(vault) ? readStoredSelection(vault) : {state: 'novault'};
+  const chosen = stored.selection?.provider, other = chosen === 'claude' ? 'codex' : 'claude';
+  const switchTo = `\`node aos.mjs setup --provider ${other}\` switches the buttons and voice to ${PROVIDER_NAME[other]}`;
+  if (stored.state === 'novault') add('SKIP', PROVIDER_CHECK, 'no vault configured');
+  else if (stored.state === 'absent') add('SKIP', PROVIDER_CHECK, 'no choice saved in the vault yet (setup saves it)');
+  else if (stored.state === 'invalid') add('FAIL', PROVIDER_CHECK, 'system/v2/provider.json in the vault could not be read', 'Run `node aos.mjs setup --provider claude` (or `codex`) to choose again.');
+  else if (!services) add('SKIP', PROVIDER_CHECK, `uses ${PROVIDER_NAME[chosen]}; not checked: ${bridgeDown}`);
+  else if (ci) add('SKIP', PROVIDER_CHECK, `uses ${PROVIDER_NAME[chosen]}; not checked with --ci`);
+  else if (!services.providers?.[chosen]?.installed) add('FAIL', PROVIDER_CHECK, `they use ${PROVIDER_NAME[chosen]}, which is not installed here, so every button and workflow will stop`,
+    installed.includes(other) ? `${switchTo}, which is installed here. Or install ${PROVIDER_NAME[chosen]} and sign in.` : `Install ${PROVIDER_NAME[chosen]} and sign in, then run \`node aos.mjs setup\` again.`);
+  else if (!signedIn.includes(chosen)) add('FAIL', PROVIDER_CHECK, `they use ${PROVIDER_NAME[chosen]}, which did not answer its sign-in check`,
+    signedIn.includes(other) ? `Open a terminal, run \`${chosen}\` and sign in. Or ${switchTo}, which is signed in.` : `Open a terminal, run \`${chosen}\` and sign in, then run the doctor again.`);
+  else add('PASS', PROVIDER_CHECK, `${PROVIDER_NAME[chosen]} (${stored.selection.model})`);
+  const providerProblem = results.find(item => item.name === PROVIDER_CHECK && item.status === 'FAIL');
+
+  // A saved CLAUDE_CODE_OAUTH_TOKEN signs Claude in without the account's connectors, so calendar and mail workflows
+  // end "blocked" with the connector connected. The bridge reports what it found; it never reports the token.
+  const signIn = services?.claudeSignIn, signInFix = 'Open a terminal, run `claude` and sign in with /login (the saved token can stay for your other tools), then run the doctor again.';
+  if (!services) add('SKIP', CONNECTOR_CHECK, `not checked: ${bridgeDown}`);
+  else if (!services.providers?.claude?.installed) add('SKIP', CONNECTOR_CHECK, 'Claude Code is not installed');
+  else if (!signIn) add('SKIP', CONNECTOR_CHECK, 'the running bridge does not report this yet; restart the services after updating');
+  else if (!signIn.token) add('PASS', CONNECTOR_CHECK, 'workflows use your normal Claude sign-in');
+  else if (signIn.fallback) add('FAIL', CONNECTOR_CHECK, 'your stored Claude sign-in stopped working, so workflows are back on the saved CLAUDE_CODE_OAUTH_TOKEN, which has no calendar or mail connectors', signInFix, {optional: true});
+  else if (signIn.stored === true) add('PASS', CONNECTOR_CHECK, 'a CLAUDE_CODE_OAUTH_TOKEN is saved on this computer; workflows use your normal Claude sign-in instead, so calendar and mail connectors stay available');
+  else if (signIn.stored === null) add('SKIP', CONNECTOR_CHECK, 'the bridge has not checked yet (it does within a minute of starting); run the doctor again');
+  else add('FAIL', CONNECTOR_CHECK, 'Claude signs in only through a saved CLAUDE_CODE_OAUTH_TOKEN, which has no connectors: Plan Today, Inbox Brief and other calendar or mail workflows will end "blocked"', signInFix, {optional: true});
+
   if (setup.voice === false) {
     add('SKIP', 'Voice', 'not installed (add later: `node aos.mjs setup --voice yes`)');
     add('SKIP', HOTKEY_CHECK, 'voice was not enabled');
@@ -217,7 +265,18 @@ export async function doctor({root = projectRoot, ci = false, full = false, phas
       add('FAIL', VOICE_CHECKS[0], problem.detail, problem.fix, {optional: true}); return;
     }
     const whose = own ? `this installation's own service on ${ports.speech}` : `shared service at ${speechUrl}, run by another program on this computer`;
-    add('PASS', VOICE_CHECKS[0], `${probe.data.engine ? probe.data.engine + ', ' : ''}${whose}`);
+    // The language the service is REALLY running (an older or shared service reports none: English),
+    // against the one this vault asks for. A wrong language is not a hiccup: the English-only model
+    // writes down English-looking words for any other language, and every check below would still pass.
+    const running = probe.data.speech?.language, runningCode = Object.hasOwn(SPEECH_LANGUAGES, running?.code) ? running.code : 'en';
+    const want = speechLanguage(vault), runningName = SPEECH_LANGUAGES[runningCode].name;
+    if (!want.known) add('FAIL', VOICE_CHECKS[0], `"speechLanguage" in system/v2/profile.json is "${want.asked}", which voice does not support; it is running in ${runningName}`,
+      `Set it to one of ${SPEECH_LANGUAGE_CODES.join(', ')} (or remove the line for English), then run \`node aos.mjs stop\` and \`node aos.mjs setup --voice yes\`.`, {optional: true});
+    else if (want.code !== runningCode) add('FAIL', VOICE_CHECKS[0], `this vault asks for ${SPEECH_LANGUAGES[want.code].name}, but voice is running in ${runningName}${running?.error ? ' because the speech model for that language is not installed' : ''}`,
+      own ? 'Run `node aos.mjs stop`, then `node aos.mjs setup --voice yes`: it fetches what is missing and starts voice in that language.' : `The shared speech service at ${speechUrl} decides its own language; "speechLanguage" only applies to this installation's own voice.`, {optional: true});
+    else add('PASS', VOICE_CHECKS[0], `${probe.data.engine ? probe.data.engine + ', ' : ''}${whose}${runningCode === 'en' ? '' : ', hearing and speaking ' + runningName}`);
+    // Say and expect the language that is running, so a working non-English voice is not reported broken.
+    const check = speechCheck(runningCode);
     // Use the fresh health response: provider sign-in and model loading can outlive
     // the initial /services snapshot. Registration is not proof of microphone access.
     const hotkey = probe.data.speech?.hotkey;
@@ -233,12 +292,12 @@ export async function doctor({root = projectRoot, ci = false, full = false, phas
     }
     // The same two calls the bridge makes, against the same service, own or shared.
     const repair = own ? 'Run `node aos.mjs setup --voice yes` again to repair the voice files.' : `The shared speech service at ${speechUrl} answers its health check but cannot do this; restart the program that runs it.`;
-    const spoken = await request(`${speechUrl}/speak?text=${encodeURIComponent('Voice check, one two three.')}`, {timeoutMs: 60000});
+    const spoken = await request(`${speechUrl}/speak?text=${encodeURIComponent(check.phrase)}`, {timeoutMs: 60000});
     if (!spoken.ok || spoken.body.length < 5000) { add('FAIL', VOICE_CHECKS[1], `status ${spoken.status}, ${spoken.body.length} bytes`, repair, {optional: true}); return; }
     add('PASS', VOICE_CHECKS[1], `${Math.round(spoken.body.length / 1024)} KB of audio`);
     const heard = await request(`${speechUrl}/stt`, {method: 'POST', headers: {'Content-Type': 'audio/wav'}, body: spoken.body, timeoutMs: 120000});
     let text = ''; try { text = heard.ok ? String(JSON.parse(heard.body.toString('utf8')).text || '') : ''; } catch { /* not JSON */ }
-    add(/voice|check|one|two|three/i.test(text) ? 'PASS' : 'FAIL', VOICE_CHECKS[2], heard.ok ? text.slice(0, 60) || 'heard nothing' : `status ${heard.status}`, repair, {optional: true});
+    add(check.heard(text) ? 'PASS' : 'FAIL', VOICE_CHECKS[2], heard.ok ? text.slice(0, 60) || 'heard nothing' : `status ${heard.status}`, repair, {optional: true});
   }, {optional: true});
 
   if (!hasJevKey(at.runtime)) add('SKIP', 'Jev fast voice routing', 'no OpenRouter key saved (optional: `node aos.mjs jev-key`)');
@@ -255,9 +314,23 @@ export async function doctor({root = projectRoot, ci = false, full = false, phas
     }
   }, {optional: true});
 
+  // Live voice is optional. With a key saved, ask OpenAI whether it still accepts it; credit only shows on a call.
+  const live = liveAuthorization(at.runtime);
+  if (!live.ready && /^Run aos openai-key to set up/.test(live.reason || '')) add('SKIP', LIVE_CHECK, 'not set up (optional: `node aos.mjs openai-key`)');
+  else if (!live.ready) add('FAIL', LIVE_CHECK, String(live.reason || 'the saved key cannot be used').replace(/\s*Run aos openai-key\.?$/, ''), 'Run `node aos.mjs openai-key` and save the key and consent again.', {optional: true});
+  else if (ci) add('PASS', LIVE_CHECK, 'key and consent saved; not checked with OpenAI under --ci');
+  else await group([LIVE_CHECK], async () => {
+    const result = await checkLive(readLiveKey(at.runtime));
+    if (result?.kind === 'accepted') add('PASS', LIVE_CHECK, 'OpenAI accepts the saved key; a call also needs API credit and the microphone');
+    else if (result?.kind === 'refused') add('FAIL', LIVE_CHECK, 'OpenAI no longer accepts the saved key', 'Run `node aos.mjs openai-key` and enter a current key from platform.openai.com/api-keys.', {optional: true});
+    else if (result?.kind === 'no-model') add('FAIL', LIVE_CHECK, `OpenAI does not show the saved key the Live model (${LIVE_MODEL})`, 'Check that key\'s project and permissions at platform.openai.com/api-keys, or save a key from a project that can use it with `node aos.mjs openai-key`.', {optional: true});
+    else add('SKIP', LIVE_CHECK, `key and consent saved; OpenAI could not confirm it just now${result?.detail ? ' (' + result.detail + ')' : ''}`);
+  }, {optional: true});
+
   const WORKFLOW = 'A real workflow end to end';
   if (!full) add('SKIP', WORKFLOW, 'not asked for (`node aos.mjs doctor --full` includes it)');
   else if (ci) add('SKIP', WORKFLOW, 'not run with --ci');
+  else if (providerProblem) add('SKIP', WORKFLOW, `not run: "${PROVIDER_CHECK}" did not pass, so it could only fail`);
   else await group([WORKFLOW], async () => {
     if (!services?.bridge?.online) return bridgeDown;
     const token = JSON.parse(fs.readFileSync(at.auth, 'utf8')).token, id = crypto.randomUUID();

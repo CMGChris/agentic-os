@@ -15,9 +15,9 @@ An `obsidian-v2/.runtime/aos-setup.json` marker records a previous setup. It mus
 ## Rules
 
 - One question at a time. If a fix is safe and reversible, do it and say what you did.
-- **Never ask for a secret in chat and never print one.** Keys are typed by the user into a local page or a file they open themselves. Never read, print or copy `jev.json`, `bridge-auth.json`, `providers.json`, `.credentials.json` or `~/.claude/.env`. If the user pastes a key into the chat anyway, tell them to revoke it and make a new one.
+- **Never ask for a secret in chat and never print one.** Keys are typed by the user into a local page or a file they open themselves. Never read, print or copy `jev.json`, `openai.json`, `bridge-auth.json`, `speech-auth.json`, `providers.json`, `.credentials.json` or `~/.claude/.env`. If the user pastes a key into the chat anyway, tell them to revoke it and make a new one.
 - Never overwrite a note, and never edit the `.obsidian/` settings of a vault that already exists. `aos setup` already guarantees both; keep the guarantee in anything you do by hand.
-- Everything runs on this computer, on `127.0.0.1` ports 3217–3221. Do not open firewall ports, tunnels or remote access.
+- The local services listen on `127.0.0.1` ports 3217–3221. Do not open firewall ports, tunnels or remote access. Live voice (GPT-Live) is offered once, in Phase 7, and only the member can opt in: they review the disclosure and enter their key on a local page. Reference: [Live voice setup](../docs/LIVE-VOICE.md).
 - If the same step fails twice with the same error, stop looping: show the exact error and your best next step.
 - All commands below run from the repository root (the folder with `aos.mjs`).
 - Keep the stock application's source unchanged during installation and repair. Intentional custom integration is a separate, explicitly approved workflow in `setup/UPGRADE.md`, not a workaround for a failed setup.
@@ -107,7 +107,7 @@ You cannot do the sign-in for them. Everything else works without it; those work
 ## Phase 5 — The clicks only the user can do
 
 1. Open Obsidian → *Open folder as vault* → the vault path.
-2. New vault: Obsidian asks whether to trust the author and enable plugins → **Trust**. Existing vault: *Settings → Community plugins → Turn on community plugins → enable "Agentic OS V2"*.
+2. New vault: Obsidian asks whether to trust the author and enable plugins → **Trust**. Existing vault: *Settings → Community plugins → Turn on community plugins → enable "Agentic OS V2"*. The cockpit opens by itself the first time; if it is closed or not showing, click the pulse icon in the strip of icons on Obsidian's left edge (*Open Agentic OS V2*), or press Cmd/Ctrl+P and run *Open Agentic OS V2*.
 3. For conversations and personal-skill buttons inside Obsidian: *Community plugins → Browse → "Terminal"* (by polyipseity) → install and enable. Any stable 3.x release from 3.27.1 on works (3.27.1 and 3.27.2 are tested; a newer one shows a one-time notice); pre-releases are not supported. The doctor's "Terminal plugin" line reports the installed version. They can skip this and use the Hugo HUD for personal skills and conversations; bundled background workflows still work inside Obsidian. Before wiring personal skills, explain this choice.
 4. Open the HUD: http://127.0.0.1:3217
 5. First use of the microphone: the browser (and on Mac, *System Settings → Privacy & Security → Microphone*) asks for permission → allow.
@@ -125,33 +125,54 @@ Every line is PASS, FAIL, WAIT or SKIP, and every FAIL names its fix; a check th
 
 Then have the user try three things themselves:
 
-1. Click **Plan Today** in the cockpit.
-2. Hold the microphone button in the HUD and say *"What is on my schedule today?"*
-3. Say *"Open the morning intel"* (after they have run Morning Intel once).
+1. Click a button that will work with what they have connected. If they connected Google Calendar in Phase 4: **Plan Today**. If they skipped it: **Intel Brief**, which needs nothing connected. Say so plainly: *"Plan Today needs your calendar, so it will stop and tell you that until you connect it. Let's try Intel Brief first."* A button that stops for a missing account is not a failed install.
+2. Hold the microphone button in the HUD and say *"What is on my schedule today?"* (after Plan Today has written today's note; skip it if they have no calendar connected).
+3. Say *"Open the morning intel"* (after they have run the Intel Brief once).
 
 On Mac with its own voice service, also put another app in front, press **Control–Option–J**, say a harmless request and pause. Verify recording ends, exactly one request is sent, and a reply is heard. The doctor's shortcut PASS proves registration only; do not claim the microphone or background interaction works until this hands-on test succeeds. If the user chose autostart, have them repeat at their next normal login.
 
 ## Phase 7 — Make it theirs (each item optional)
 
+### Tell your assistant about you
+
+“This goes in your vault's AGENTS.md. Your Claude/Codex agents read it, and if you use Live voice it's sent to OpenAI at the start of every call.”
+
+Ask these one at a time. The member can skip any question or the whole intake.
+
+1. What’s your name and what do you do, in a sentence or two?
+2. What are you focused on right now, such as projects or goals this month?
+3. Who comes up in your work or life that you’d like the assistant to know about, and what are their roles?
+4. How do you like answers, including length, tone, and anything the assistant should always keep in mind?
+5. Is there anything the assistant should never say or do?
+
+Draft an **About me** section from what the member shares. Show it and get their OK. Save the approved body to a temporary file, run `node aos.mjs about write --from <tmp file>`, then run `node aos.mjs about show` to confirm what Live will see. The member can repeat this intake later by asking “update my About me”.
+
 ### Choose their dashboard buttons
 
-Ask: *"Would you like me to wire your own skills into the button section of both dashboards? Tell me what you want those buttons to do, or we can keep the starter buttons for now."* Keeping the starter buttons is a complete answer: leave their selection unchanged and continue.
+This is a menu, not an open question. The member picks from a list.
 
-If they want to personalize, ask these one at a time:
+1. Ask one thing first: *"What do you mainly use AI for: running your day, client work, research, content, or something else?"* Their answer decides what you suggest.
+2. Run `node aos.mjs dashboard list`. Every entry in `catalog` is a button they can have. The built-in ones (`"kind": "builtin"`) work with nothing installed: their instructions ship inside the app. Each has a `description` and a `needs` list.
+3. With their agreement, also run `node aos.mjs dashboard discover --provider claude` (or `codex`) to find skills already on their computer, and name what you found: *"I found these skills of yours: A, B and C."* Do not claim to know which ones they use.
+4. Say what is on their dashboard right now. In the `dashboard list` output, `"selected": null` means the starter buttons, and a list means buttons they already chose. For a new install: *"Right now your dashboard has the starter buttons: Plan Today, Inbox Brief, Deep Research and Content Cascade on the HUD, and ten in Obsidian."*
+5. Show them **one list**, grouped by job. Each line has its name, what it produces, what it needs, and whether they have that need today. They told you in Phase 4 whether they connected calendar and mail; do not guess.
 
-1. *"What do you mainly use AI for — running your day, client work, research, content, or something else?"*
-2. *"Which skills do you already use regularly, and is there a new workflow you would like a button for?"* Do not claim to know their usage history. With their agreement, use `node aos.mjs dashboard discover --provider claude` or `--provider codex` to find installed skills for the tool they use.
-3. Suggest a short starting list, with one plain-language reason for each recommendation, and ask what they would like to keep or change. Offer up to ten buttons; they do not need to fill all ten.
+   ```text
+   Run your day
+     [x] Plan Today        today's note: top three, schedule, carry-overs        needs Google Calendar (connected)
+     [ ] Inbox Brief       triage of the last 24 hours of email                  needs Gmail (not connected yet)
+     [ ] Weekly Review     a review of your last seven daily notes               needs a few days of notes
+   Research
+     [x] Deep Research     a cited synthesis on any topic                        needs nothing
+   Your own skills (found on this computer)
+     [ ] <their skill>     <its description>
+   ```
 
-First read the available bundled and registered choices with `node aos.mjs dashboard list`. Recommend only actual entries or installed skills you have verified. Useful examples:
+   Tick three to five that fit what they told you, and say why in a few words. Put the ones that need nothing first. Do not tick a workflow whose need they cannot meet today (for example Inbox Brief without Gmail, or Lead Research without a leads database). For a need they could meet in a minute, offer it: *"Want to connect Gmail now, or leave Inbox Brief off for the moment?"*
+6. Ask the swap question in plain words: *"Which of these do you want as your buttons? Your picks replace the starter set, so you can swap any starter button for one of your own skills, keep some of each, or leave the starters as they are. Up to ten, in any order, and you can change them later with Customize dashboard."* Keeping the starter buttons is a complete answer: leave their selection unchanged and continue.
+7. Read their choice back before saving it: *"So your dashboard will be: A, B, C. These starter buttons come off: X, Y."*
 
-| Their work | Possible bundled buttons |
-|---|---|
-| Daily organization | Plan Today, Inbox Brief, Weekly Review, Summarize Vault |
-| Client work and research | Lead Research, Deep Research, Weekly Review |
-| Content creation | Content Cascade, Brainstorm Angles, Build Outline, YT Pipeline |
-
-These are suggestions, not fixed presets. Explain any required connection: for example, calendar and email workflows need their connected accounts. A skill file being present does not prove its tools or accounts are available. Read the selected skill's instructions before recommending it, explain missing requirements, and do not install new skills or connect accounts without the member choosing that step.
+A skill file being present does not prove its tools or accounts are available. Read an installed skill's instructions before recommending it, explain missing requirements, and do not install new skills or connect accounts without the member choosing that step.
 
 If they want a new skill that does not exist yet, help define its job, required inputs and expected result. After they choose to create it, use the coding tool's normal skill-creation workflow and an appropriate user or vault skill folder. Check the resulting SKILL.md, its provider compatibility and its dependencies before wiring the button. Do not modify this application's source or promise an unavailable integration works. If a skill needs more setup, say what remains and leave that button unwired until the member is ready. Never run a publishing, messaging, purchasing or other external action merely to test a new button.
 
@@ -163,10 +184,51 @@ Read `node aos.mjs dashboard list` again to confirm the saved order. Both the Ob
 
 Full commands and limits: `docs/DASHBOARD.md`. Dashboard choices live in `system/v2/dashboard.json` inside their vault and survive updates; do not change application source code to customize them.
 
+### Offer the skill pack
+
+The starter also ships a small pack of skills the member can own. Unlike the built-in buttons, these are copied into their coding tool's own skills folder, where they can read, edit and use them in any conversation.
+
+1. Run `node aos.mjs skills list --provider claude` (or `codex`, the tool they use). It prints each skill's `description`, what it `needs`, and whether it is already `installed`.
+2. Show the list the same way as the buttons, one line each, and ask: *"Want any of these installed as your own skills?"* A no is a complete answer. Either way, record what you showed with `node aos.mjs skills offered --skills "<every id you showed>"`, so a later update does not offer them again.
+3. Install only what they chose: `node aos.mjs skills install --skills "<id>,<id>" --provider claude`. A skill that leans on another brings it along and says so. A status of `kept-yours` means a different copy was already there and was left alone.
+4. Ask whether any of them should also be a dashboard button. For each yes, use the `path` the install printed with `dashboard add`, then `dashboard select`, as above.
+
+Installing never runs a skill. A copy the member edits is theirs: a later install or update does not overwrite it.
+
+### Live voice (optional)
+
+Ask: *"Would you like to be able to talk to your assistant on a live call? It answers from your day's plan and hands real work to your agents. It needs your own OpenAI API key and OpenAI bills it, roughly five cents a minute while you're talking."* A no is a complete answer: Local voice keeps working and costs nothing.
+
+Only with a clear yes:
+
+1. Ask whether they already have an OpenAI **API** key. If not, walk them through it: sign in at platform.openai.com (a separate account from ChatGPT), add credit under Billing, then create a key on the API keys page. On ChatGPT Pro or Business, tell them their plan includes monthly API credits that can pay for Live: they claim them once in ChatGPT's billing settings, and the key must come from the API account linked there. ChatGPT Plus does not include them. Details: `docs/LIVE-VOICE.md`. They keep the key to themselves.
+2. Run `node aos.mjs openai-key` and give them the local page it prints. They read the disclosure, paste the key and save their consent on that page. Never ask for the key in chat, and never read `openai.json`. The page checks the key with OpenAI before saving, and the command then prints the outcome in one line. Read that line and act on it:
+   - *Saved. OpenAI accepted the key.* Continue.
+   - *Saved, but OpenAI did not show this key the Live model.* Tell them the key's project may not have access to it yet, and that the first call will show whether it works.
+   - *Saved. OpenAI could not be reached.* Continue; the first call is the test.
+   - *No key was saved.* The page timed out, or OpenAI refused the key and they closed the page. Run the command again when they are ready.
+3. Have them open **···** on the HUD Voice card or beside the Obsidian orb, choose **Live**, start a call and allow the microphone.
+   If the call does not start, the message on screen says why in plain words: a key OpenAI does not accept, no credit on the API account, or no access to the Live model. Fix that one thing with them; `docs/TROUBLESHOOTING.md` has a row for each.
+4. Have them try three things: a general question, *"What's on my plan today?"* (Live answers from what it has), and *"Run Inbox Brief"* (Live hands it to V2; they can say "stop" within about 2.5 seconds). Then **End call**.
+5. **Choose what Live knows when a call starts.** Say: *"Every call starts with a short snapshot: your About me, today's plan, and a few reports. You can turn parts off, and add your own notes or reports, like a goals note or a report one of your skills saves. Everything in it goes to OpenAI at the start of each call."* Then, one question at a time:
+   1. Run `node aos.mjs live-context show` and tell them in plain words what a call reads now.
+   2. *"Which of these do you want on every call?"* A part fed by a workflow they do not run is empty anyway (Numbers needs Metrics Pull, News needs Morning Intel, Radar needs Outlier Radar or GitHub Trending). Calendar needs Google Calendar connected in their coding tool; it reads today and tomorrow about once an hour in the background, and turning it off stops that. Turn off what they do not want with `node aos.mjs live-context section <name> off`.
+   3. *"Is there anything you'd want it to know on every call: a goals or projects note, a client list, a report one of your skills saves?"* Find the note or folder in their vault with them; search for it, never guess a path, and confirm it before adding. Add it with `node aos.mjs live-context add "<path>" --label "<short name>"`. A folder means its newest note is read, which suits a report a skill saves every day. Up to six; each is read up to about 6,000 characters, so a short summary note works better than a long one. Add only what they name, and never a note with passwords, keys, account numbers or health details.
+   4. Facts that rarely change (who they are, the people in their work, how they like answers) belong in **About me** instead. Offer the About me intake if it is thin.
+   5. Run `node aos.mjs live-context show` again so they see the result, and tell them they can change it any time by asking, for example *"add my goals note to Live"* or *"stop sending the radar to Live"*.
+6. Mention **Share morning brief** in the Live settings and leave the choice to them. It is off by default. Turned on, their whole morning brief, including its email section, goes to OpenAI at the start of each call so Live can answer from it. It is only useful if they run Morning Intel, so offer it together with the scheduled Intel Brief below.
+
+Later, `node aos.mjs openai-key --check` says whether a key and consent are saved, and `node aos.mjs doctor` checks the saved key with OpenAI. Neither shows the key.
+
+Details, settings and costs: `docs/LIVE-VOICE.md`. Do not turn on Live, Share morning brief or any other sharing setting for them.
+
 ### Other preferences
 
 - **Daily Drivers:** ask for the three or four things they want on every day's checklist, and write them to `<vault>/system/v2/profile.json` as `{"dailyDrivers": ["…", "…"]}` (1–8 short labels). Optional `"cta"`: the closing paragraph Content Cascade should use for their community or newsletter.
 - **Metrics cards** (YouTube, Instagram, TikTok, GitHub): the settings live in `~/.claude/.env`. That is only a file this system reads; it does not need Claude Code. If the `~/.claude` folder does not exist (a Codex-only computer), create the folder first, then create the file from `docs/env.example`. Open it in their editor (`notepad` / `open -e`), tell them which lines to fill, and wait. Handles are not secret; the YouTube key is, so they type it, not you.
+- **Scheduled workflows:** ask whether they want anything to run by itself, most often Plan Today in the morning or the Intel Brief before they start. Only with a clear yes: `node aos.mjs schedule add plan-today 07:00 --days weekdays` (`node aos.mjs schedule skills` lists what can be scheduled). Say plainly that it runs only while the services are running and uses their plan the same as pressing the button. Never schedule anything they did not ask for.
+- **Voice sound and words:** if they use voice, ask whether they want replies spoken (`node aos.mjs voice mute` turns that off), offer a different voice or speed (`node aos.mjs voice use <name>`, `node aos.mjs voice speed 1.1`), and teach it the two or three names it must not mishear: their own name, their company, their main product (`node aos.mjs voice teach "<word>" "<word>"`). `node aos.mjs voice` shows the result. They can change all of it later from the voice menu on either screen.
+- **Voice language:** voice hears and speaks English. If they will speak Spanish, French, Italian or Brazilian Portuguese to it, add `"speechLanguage": "es"` (`fr`, `it`, `pt`) to the same `profile.json`, then run `node aos.mjs stop` and `node aos.mjs setup --voice yes` (it downloads that language's speech model, about 460 MB) and `node aos.mjs doctor`. Tell them plainly: the instant spoken commands stay English, so in another language each request takes a few seconds longer. Any other language is not supported; leave the setting out.
 - **Time zone:** dates follow the computer's clock. After changing the computer's time zone: `node aos.mjs stop`, then `node aos.mjs start`.
 
 ## Phase 8 — Hand over
@@ -174,7 +236,7 @@ Full commands and limits: `docs/DASHBOARD.md`. Dashboard choices live in `system
 A short, personal wrap-up:
 
 - What now runs by itself: the bridge, the HUD and voice (and at login, if they chose that). Explain the requests to their Claude / Codex account, optional Jev routing through OpenRouter, and any web searches or connected services. Review the data access and external actions required by their selected personal skills.
-- Costs: their Claude and/or Codex provider plan, optional OpenRouter usage for Jev, and any paid tools or services used by their personal skills. Local speech has no API charge.
+- Costs: their Claude and/or Codex provider plan, optional OpenRouter usage for Jev, optional OpenAI usage for Live voice calls, and any paid tools or services used by their personal skills. Local speech has no API charge.
 - Day-to-day: `node aos.mjs status | stop | start | doctor | update`. Explain that `update` maintains a stock starter as a whole; `upgrade` is read-only discovery and planning for an existing or customized system.
 - Where things land: reports in `inbox/reports/` and `inbox/research/`, daily notes in `daily-notes/`, conventions in the vault's `CLAUDE.md` / `AGENTS.md`.
 - Voice shortcut: **Control–Option–J** on Mac, **Ctrl–Alt–J** on Windows, with this installation's own voice service. Press once, speak, pause to send. Keep Obsidian with its orb enabled or the HUD visible. On Mac the Claude weekly-usage meter may read "unavailable". Mac support is new — if something is off, `node aos.mjs doctor` first.

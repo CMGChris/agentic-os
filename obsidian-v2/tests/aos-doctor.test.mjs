@@ -10,6 +10,7 @@ import {doctor, voiceProblem, terminalPluginCheck} from '../scripts/aos/doctor.m
 import {fetchJson, request, run} from '../scripts/aos/platform.mjs';
 import {speechPlan, layout, PORTS} from '../scripts/aos/services.mjs';
 import {prepareVoice, watchedServices, update} from '../scripts/aos/setup.mjs';
+import {stampSetup} from '../scripts/aos/setup-stamp.mjs';
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'aos-doctor-test-'));
 const workers = [];
@@ -17,6 +18,8 @@ after(async () => { await Promise.all(workers.map(worker => worker.terminate()))
 
 const VOICE = ['Voice service healthy', 'Text to speech', 'Speech to text hears it back'];
 const HOTKEY = 'Global voice shortcut';
+const PROVIDER = 'Buttons and voice can run';
+const SETUP = 'Setup finished for these files';
 const TERMINAL = 'Terminal plugin (conversations inside Obsidian)';
 const freeze = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
@@ -89,6 +92,51 @@ test('this installation\'s own speech service reads as PASS and says it is its o
   const found = await examine(services, installation({installed: true}));
   assert.match(found.line(VOICE[0]).detail, new RegExp(`this installation's own service on ${services.ports.speech}`));
   for (const name of VOICE) assert.equal(found.line(name).status, 'PASS');
+});
+
+// Member report: every voice check passed while a Portuguese speaker's words were being written down as
+// English, and a correctly working Portuguese voice failed the check because it was only ever spoken to in English.
+const profile = (install, value) => { fs.mkdirSync(path.join(install.vault, 'system', 'v2'), {recursive: true}); fs.writeFileSync(path.join(install.vault, 'system', 'v2', 'profile.json'), JSON.stringify(value)); return install; };
+test('a voice running in the vault\'s language is spoken to, and judged, in that language', async () => {
+  const services = await fakeServices({speech: 'own', echo: true, language: {code: 'pt', wanted: 'pt', error: null}});
+  const found = await examine(services, profile(installation({installed: true}), {speechLanguage: 'pt'}));
+  for (const name of VOICE) assert.equal(found.line(name).status, 'PASS', `${name}: ${found.text}`);
+  assert.match(found.line(VOICE[0]).detail, /hearing and speaking Portuguese \(Brazil\)/);
+  assert.match(found.line(VOICE[2]).detail, /Teste de voz/);
+  assert.equal(found.failed, 0, found.text);
+  // What speech-to-text really returns: digits for the numerals, no accents guaranteed.
+  const digits = await fakeServices({speech: 'own', hears: 'Teste de voz 1, 2, 3.', language: {code: 'pt', wanted: 'pt', error: null}});
+  assert.equal((await examine(digits, profile(installation({installed: true}), {speechLanguage: 'pt'}))).line(VOICE[2]).status, 'PASS');
+  // The same service answering in English words is not "heard back".
+  const wrong = await fakeServices({speech: 'own', hears: 'Voice check 123', language: {code: 'pt', wanted: 'pt', error: null}});
+  assert.equal((await examine(wrong, profile(installation({installed: true}), {speechLanguage: 'pt'}))).line(VOICE[2]).status, 'FAIL');
+});
+
+test('a vault that asks for another language while voice runs in English is a FAIL that says what to run', async () => {
+  // An older service (no language in its health) and one that fell back because the model is missing.
+  for (const [language, because] of [[undefined, /voice is running in English$/], [{code: 'en', wanted: 'pt', error: 'not installed'}, /because the speech model for that language is not installed/]]) {
+    const services = await fakeServices({speech: 'own', ...(language ? {language} : {})});
+    const found = await examine(services, profile(installation({installed: true}), {speechLanguage: 'pt'}));
+    assert.equal(found.line(VOICE[0]).status, 'FAIL', found.text);
+    assert.match(found.line(VOICE[0]).detail, /this vault asks for Portuguese \(Brazil\)/);
+    assert.match(found.line(VOICE[0]).detail, because);
+    assert.match(found.text, /node aos\.mjs stop`, then `node aos\.mjs setup --voice yes/);
+    // The round trip still runs, in the language that is really running, so the member sees what works.
+    assert.equal(found.line(VOICE[1]).status, 'PASS'); assert.equal(found.line(VOICE[2]).status, 'PASS');
+  }
+  const shared = await examine(await fakeServices({speech: 'shared'}), profile(installation({installed: false}), {speechLanguage: 'pt'}));
+  assert.equal(shared.line(VOICE[0]).status, 'FAIL');
+  assert.match(shared.text, /decides its own language/);
+  const unknown = await examine(await fakeServices({speech: 'own'}), profile(installation({installed: true}), {speechLanguage: 'klingon'}));
+  assert.equal(unknown.line(VOICE[0]).status, 'FAIL');
+  assert.match(unknown.line(VOICE[0]).detail, /"klingon", which voice does not support/);
+  assert.match(unknown.text, /one of en, es, fr, it, pt/);
+  // No setting, or English: nothing about language is said and nothing fails.
+  for (const value of [{}, {speechLanguage: 'en'}, {dailyDrivers: ['Inbox triage']}]) {
+    const plain = await examine(await fakeServices({speech: 'own'}), profile(installation({installed: true}), value));
+    for (const name of VOICE) assert.equal(plain.line(name).status, 'PASS', plain.text);
+    assert.doesNotMatch(plain.line(VOICE[0]).detail, /hearing and speaking/);
+  }
 });
 
 test('Mac and Windows shortcut registration uses fresh voice health, without claiming microphone verification', async () => {
@@ -349,8 +397,8 @@ test('every run prints every line, even with the bridge down or no vault configu
   const services = await fakeServices({bridgeOnline: false});
   const install = installation(); fs.rmSync(install.at.vaultFile);
   const found = await examine(services, install, {full: true});
-  const expected = ['Node.js 22 or newer', 'Vault configured', 'Vault has the daily-note schema', 'Obsidian plugin files installed', 'Plugin switched on in Obsidian',
-    TERMINAL, 'Python helper for conversations inside Obsidian', 'Recovery monitor running', `Bridge answering on ${services.ports.bridge}`, `Hugo HUD answering on ${services.ports.hugo}`, 'claude CLI', 'codex CLI', VOICE[0], HOTKEY, ...VOICE.slice(1), 'Jev fast voice routing', 'A real workflow end to end'];
+  const expected = ['Node.js 22 or newer', SETUP, 'Vault configured', 'Vault has the daily-note schema', 'Obsidian plugin files installed', 'Plugin switched on in Obsidian',
+    TERMINAL, 'Python helper for conversations inside Obsidian', 'Recovery monitor running', `Bridge answering on ${services.ports.bridge}`, `Hugo HUD answering on ${services.ports.hugo}`, 'claude CLI', 'codex CLI', PROVIDER, 'Claude connectors in background work', VOICE[0], HOTKEY, ...VOICE.slice(1), 'Jev fast voice routing', 'Live voice (OpenAI key)', 'A real workflow end to end'];
   assert.deepEqual(found.results.map(item => item.name), expected);
   for (const name of ['Vault has the daily-note schema', 'claude CLI', ...VOICE, HOTKEY, 'A real workflow end to end']) { assert.equal(found.line(name).status, 'SKIP', name); assert.match(found.line(name).detail, /not (run|checked)/); }
   assert.equal(found.line(TERMINAL).status, 'SKIP'); assert.match(found.line(TERMINAL).detail, /no vault configured/);
@@ -358,6 +406,65 @@ test('every run prints every line, even with the bridge down or no vault configu
   assert.match(usual.line('A real workflow end to end').detail, /doctor --full/);
   const ci = await examine(await fakeServices({speech: 'shared', providers: {claude: {installed: true, version: '1', command: 'x'}}}), installation(), {ci: true, full: true});
   assert.equal(ci.line('claude signed in').status, 'SKIP'); assert.equal(ci.line('A real workflow end to end').status, 'SKIP'); assert.equal(ci.failed, 0, ci.text);
+});
+
+test('buttons saved for a coding tool that is not installed or not signed in are a core FAIL that names the switch, and the workflow is not attempted', async () => {
+  const claudeOnly = await fakeServices({speech: 'shared'});
+  const install = installation(), choose = (provider, model) => { fs.mkdirSync(path.join(install.vault, 'system', 'v2'), {recursive: true}); fs.writeFileSync(path.join(install.vault, 'system', 'v2', 'provider.json'), JSON.stringify({provider, model})); };
+  // No choice saved yet (the usual test installation): nothing to judge.
+  assert.equal((await examine(claudeOnly, install)).line(PROVIDER).status, 'SKIP');
+  // The Mac that found this: a vault still set to Codex, only Claude Code installed and signed in.
+  choose('codex', 'astra');
+  const stuck = await examine(claudeOnly, install, {full: true});
+  assert.equal(stuck.line('claude signed in').status, 'PASS');
+  assert.equal(stuck.line(PROVIDER).status, 'FAIL'); assert.equal(stuck.line(PROVIDER).optional, false);
+  assert.match(stuck.line(PROVIDER).detail, /Codex, which is not installed here/);
+  assert.match(stuck.text, /fix: `node aos\.mjs setup --provider claude` switches the buttons and voice to Claude Code, which is installed here/);
+  assert.equal(stuck.line('A real workflow end to end').status, 'SKIP'); assert.match(stuck.line('A real workflow end to end').detail, /Buttons and voice can run/);
+  // Installed, but its sign-in check does not answer; the other tool does.
+  const both = await fakeServices({speech: 'shared', providers: {claude: {installed: true, version: '1', command: process.execPath}, codex: {installed: true, version: '2', command: process.execPath}}});
+  const signedOut = await examine(both, install, {runCommand: async (command, args) => args[0] === 'exec' ? {status: 1, stdout: ''} : {status: 0, stdout: 'OK'}});
+  assert.equal(signedOut.line(PROVIDER).status, 'FAIL'); assert.match(signedOut.line(PROVIDER).detail, /did not answer its sign-in check/);
+  assert.match(signedOut.text, /run `codex` and sign in\. Or `node aos\.mjs setup --provider claude` switches/);
+  // The saved tool is installed and answers.
+  choose('claude', 'opus');
+  const fine = await examine(claudeOnly, install);
+  assert.equal(fine.line(PROVIDER).status, 'PASS'); assert.match(fine.line(PROVIDER).detail, /Claude Code \(opus\)/);
+  assert.equal(fine.ok, true, fine.text);
+  // --ci signs nothing in, so it judges nothing.
+  choose('codex', 'astra');
+  const ci = await examine(claudeOnly, install, {ci: true});
+  assert.equal(ci.line(PROVIDER).status, 'SKIP'); assert.equal(ci.failed, 0, ci.text);
+  // A damaged choice says how to choose again.
+  fs.writeFileSync(path.join(install.vault, 'system', 'v2', 'provider.json'), '{broken');
+  assert.match((await examine(claudeOnly, install)).text, /provider\.json in the vault could not be read\n\s+fix: Run `node aos\.mjs setup --provider claude`/);
+});
+
+test('files replaced without setup running to the end are a core FAIL that says to run setup once (an early 0.3.64 updater)', async () => {
+  const services = await fakeServices({speech: 'shared'});
+  const install = installation(), scripts = path.join(install.root, 'scripts', 'aos');
+  // No setup code in the folder: nothing to compare, and the line still prints.
+  assert.equal((await examine(services, install)).line(SETUP).status, 'SKIP');
+  fs.mkdirSync(scripts, {recursive: true}); fs.writeFileSync(path.join(scripts, 'setup.mjs'), '// release A');
+  fs.writeFileSync(path.join(install.root, '..', 'VERSION.json'), '{"plugin":"0.4.5"}');
+  fs.writeFileSync(path.join(install.at.runtime, 'aos-setup.json'), JSON.stringify({vault: install.vault, voice: true, stamps: {'Hugo HUD': 'x'}}));
+  // An installation whose setup predates the mark, updated by an updater that ran its old setup.
+  const behind = await examine(services, install);
+  assert.equal(behind.line(SETUP).status, 'FAIL'); assert.equal(behind.line(SETUP).optional, false);
+  assert.match(behind.text, /fix: Run `node aos\.mjs stop`, then `node aos\.mjs setup` once to finish the update/);
+  // Setup reached its end with these files: the mark matches, and the other stamps are kept.
+  stampSetup(install.at);
+  assert.equal((await examine(services, install)).line(SETUP).status, 'PASS');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(install.at.runtime, 'aos-setup.json'), 'utf8')).stamps['Hugo HUD'], 'x');
+  // The next release arrives (setup code or VERSION.json changes) and setup has not run again.
+  fs.writeFileSync(path.join(install.root, '..', 'VERSION.json'), '{"plugin":"0.4.6"}');
+  assert.equal((await examine(services, install)).line(SETUP).status, 'FAIL');
+  stampSetup(install.at);
+  fs.writeFileSync(path.join(scripts, 'provider.mjs'), '// a new setup step');
+  assert.equal((await examine(services, install)).line(SETUP).status, 'FAIL');
+  // Before any setup at all, the advice is the first-time command.
+  fs.writeFileSync(path.join(install.at.runtime, 'aos-setup.json'), '{}');
+  assert.match((await examine(services, install)).text, /fix: Run `node aos\.mjs setup --vault/);
 });
 
 test('the Terminal plugin line reports every state from the vault files and never throws', () => {
@@ -503,4 +610,50 @@ test('local requests: one connection each, local addresses only, binary both way
   const stubborn = await run(process.execPath, ['-e', `process.on('SIGTERM', () => {}); require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 8000)'], {stdio: 'inherit'}); setTimeout(() => {}, 8000)`], {timeoutMs: 300, graceMs: 400});
   assert.equal(stubborn.timedOut, true); assert.ok(Date.now() - began < 4000, `answered in ${Date.now() - began} ms`);
   assert.ok((await run(path.join(scratch, 'no-such-program'), [])).error, 'a program that cannot be started is reported, not thrown');
+});
+
+test('the Live voice line: skipped until a key is saved, then says what OpenAI thinks of it', async () => {
+  const {CONSENT_VERSION, liveKeyFile} = await import('../runner/live/key.mjs');
+  const LIVE = 'Live voice (OpenAI key)', key = ['sk', 'test', 'doctor_fixture_key_123456789'].join('-');
+  const services = await fakeServices({speech: 'shared'}), install = installation(), file = liveKeyFile(install.at.runtime);
+  const none = await examine(services, install, {checkLive: async () => { throw new Error('must not be asked'); }});
+  assert.equal(none.line(LIVE).status, 'SKIP'); assert.match(none.line(LIVE).detail, /not set up \(optional: `node aos\.mjs openai-key`\)/);
+  const save = (fields = {}) => fs.writeFileSync(file, JSON.stringify({key, consentAt: new Date().toISOString(), consentVersion: CONSENT_VERSION, ...fields}));
+  save(); const asked = [];
+  const good = await examine(services, install, {checkLive: async value => { asked.push(value === key); return {kind: 'accepted'}; }});
+  assert.equal(good.line(LIVE).status, 'PASS'); assert.match(good.line(LIVE).detail, /OpenAI accepts the saved key; a call also needs API credit/); assert.deepEqual(asked, [true]);
+  assert.equal(good.text.includes(key), false);
+  const refused = await examine(services, install, {checkLive: async () => ({kind: 'refused'})});
+  assert.equal(refused.line(LIVE).status, 'FAIL'); assert.equal(refused.line(LIVE).optional, true); assert.match(refused.text, /fix: Run `node aos\.mjs openai-key` and enter a current key from platform\.openai\.com\/api-keys\./);
+  const hidden = await examine(services, install, {checkLive: async () => ({kind: 'no-model'})});
+  assert.equal(hidden.line(LIVE).status, 'FAIL'); assert.match(hidden.line(LIVE).detail, /Live model \(gpt-live-1\.1\)/);
+  const offline = await examine(services, install, {checkLive: async () => ({kind: 'unconfirmed', detail: 'OpenAI could not be reached'})});
+  assert.equal(offline.line(LIVE).status, 'SKIP'); assert.match(offline.line(LIVE).detail, /could not confirm it just now \(OpenAI could not be reached\)/);
+  const ci = await examine(services, install, {ci: true, checkLive: async () => { throw new Error('must not be asked'); }});
+  assert.equal(ci.line(LIVE).status, 'PASS'); assert.match(ci.line(LIVE).detail, /not checked with OpenAI under --ci/);
+  save({consentVersion: CONSENT_VERSION + 1});
+  const stale = await examine(services, install, {checkLive: async () => { throw new Error('must not be asked'); }});
+  assert.equal(stale.line(LIVE).status, 'FAIL'); assert.equal(stale.line(LIVE).detail, 'Live voice needs current consent.'); assert.match(stale.text, /save the key and consent again/);
+});
+
+test('the connector line says whether a saved Claude token leaves background work without calendar and mail', async () => {
+  const CHECK = 'Claude connectors in background work', install = installation();
+  const claude = {providers: {claude: {installed: true, version: '1.0', command: process.execPath}}, speech: 'shared'};
+  const seen = async (claudeSignIn, more = {}) => (await examine(await fakeServices({...claude, ...more, ...(claudeSignIn ? {claudeSignIn} : {})}), install)).line(CHECK);
+  const older = await seen(null);
+  assert.equal(older.status, 'SKIP'); assert.match(older.detail, /does not report this yet/);
+  const plain = await seen({token: false, stored: null, fallback: false});
+  assert.equal(plain.status, 'PASS'); assert.match(plain.detail, /normal Claude sign-in/);
+  const both = await seen({token: true, stored: true, fallback: false});
+  assert.equal(both.status, 'PASS'); assert.match(both.detail, /CLAUDE_CODE_OAUTH_TOKEN is saved.*normal Claude sign-in instead.*connectors stay available/);
+  const waiting = await seen({token: true, stored: null, fallback: false});
+  assert.equal(waiting.status, 'SKIP'); assert.match(waiting.detail, /has not checked yet/);
+  const only = await examine(await fakeServices({...claude, claudeSignIn: {token: true, stored: false, fallback: false}}), install);
+  assert.equal(only.line(CHECK).status, 'FAIL'); assert.equal(only.line(CHECK).optional, true);
+  assert.match(only.line(CHECK).detail, /only through a saved CLAUDE_CODE_OAUTH_TOKEN, which has no connectors: Plan Today, Inbox Brief/);
+  assert.match(only.text, /fix: Open a terminal, run `claude` and sign in with \/login/);
+  const back = await seen({token: true, stored: true, fallback: true});
+  assert.equal(back.status, 'FAIL'); assert.match(back.detail, /stored Claude sign-in stopped working/);
+  const none = await seen({token: true, stored: false, fallback: false}, {providers: {codex: {installed: true, version: '1', command: process.execPath}}});
+  assert.equal(none.status, 'SKIP'); assert.match(none.detail, /Claude Code is not installed/);
 });
